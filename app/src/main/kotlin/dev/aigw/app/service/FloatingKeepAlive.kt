@@ -1,8 +1,11 @@
 package dev.aigw.app.service
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -24,19 +27,19 @@ import kotlin.math.roundToInt
  * 原理：带可见悬浮窗（TYPE_APPLICATION_OVERLAY）的应用会被系统视为前台可见进程，
  * 后台回收优先级低于纯后台服务；它只影响系统回收，不改变任何上游行为。
  *
- * 形态只有两种，都保持「可见」这一前提：
- * - 收起：贴住屏幕左/右边缘的半圆（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]，内侧圆角）；
- * - 展开：原来的「网关 8790」胶囊标签。
+ * 只有两种形态，都保持「可见」这一前提：
+ * - 收起：贴住屏幕左/右边缘的半圆（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]，只圆内侧）；
+ * - 展开：原来的「网关 8790」绿色胶囊标签。
  *
- * 交互：半圆上按下即展开，展开后点按进入应用；拖动松手会吸附到较近的一侧边缘并重新收起；
- * 展开后 [AUTO_COLLAPSE_DELAY_MS] 内没有操作也会自动收起，不长期占屏。
+ * 收纳分两步走，先贴边再变形：胶囊先平移到最近的边缘，贴住之后再收成半圆；
+ * 这样「往边缘滑」和「变成半圆」是两个连续动作，而不是先变形再平移。
+ *
+ * 展开后 [AUTO_COLLAPSE_DELAY_MS] 内没有操作会自动收回同侧，不长期占屏。
  *
  * 全部方法必须在主线程调用；窗口用 try/catch 包住——权限被收回或系统拒绝时只返回 false，
  * 不影响网关本身运行。
  */
 object FloatingKeepAlive {
-
-    private const val PREFS = "aigw_overlay"
 
     /** 旧版本存的是左上角横坐标，现在只用于升级时推断「该收在哪一侧」。 */
     private const val PREF_X_LEGACY = "overlay_x"
@@ -55,9 +58,11 @@ object FloatingKeepAlive {
     /** 展开时与边缘保持的距离，避免文字贴着屏幕边。 */
     private const val EDGE_INSET_DP = 4
     private const val DRAG_SLOP_DP = 4
-    private const val AUTO_COLLAPSE_DELAY_MS = 4000L
+
+    /** 点开后多久没有操作就收回半圆。 */
+    private const val AUTO_COLLAPSE_DELAY_MS = 3000L
     private const val SLIDE_DURATION_MS = 160L
-    private const val OVERLAY_COLOR = 0xB3222222.toInt()
+    private const val OVERLAY_COLOR = 0xB32E7D32.toInt()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -81,7 +86,7 @@ object FloatingKeepAlive {
 
     /**
      * 显示悬浮窗；未授权或添加失败时返回 false（调用方据此提示用户）。
-     * [label] 展示在展开态悬浮窗上的文字（如「网关 8790」）；已显示时只更新文字，不重建窗口。
+     * [label] 是展开态展示的文字（如「网关 8790」）；已显示时只更新文字，不重建窗口。
      */
     fun show(context: Context, label: String): Boolean {
         this.label = label
@@ -95,26 +100,35 @@ object FloatingKeepAlive {
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         side = when {
-            prefs.contains(PREF_SIDE) -> if (prefs.getString(PREF_SIDE, null) == SIDE_RIGHT) SIDE_RIGHT else SIDE_LEFT
+            prefs.contains(PREF_SIDE) ->
+                if (prefs.getString(PREF_SIDE, null) == SIDE_RIGHT) SIDE_RIGHT else SIDE_LEFT
             // 从旧版本升级：按原来存的横坐标落在屏幕哪半边，决定收起方向
             prefs.getInt(PREF_X_LEGACY, 0) > app.resources.displayMetrics.widthPixels / 2 -> SIDE_RIGHT
             else -> SIDE_LEFT
         }
         collapsed = prefs.getBoolean(PREF_COLLAPSED, true)
         return try {
-            val params = buildParams(app, prefs)
+            val windowParams = buildParams(app, prefs)
             val text = TextView(app).apply {
                 setTextColor(0xFFFFFFFF.toInt())
                 textSize = 11f
                 gravity = Gravity.CENTER
             }
-            wm.addView(text, params)
+            wm.addView(text, windowParams)
+            attachTouch(text, wm, windowParams, app)
             view = text
-            this.params = params
+            params = windowParams
             windowManager = wm
-            // 首帧直接落到目标形态，避免启动时先在屏幕中间闪一下
-            applyState(text, wm, params, app, animate = false)
-            if (!collapsed) scheduleAutoCollapse(text, wm, params, app)
+            // 首帧直接落到目标形态与贴边位置，避免启动时先闪在屏幕中间
+            applyForm(text, windowParams, app)
+            windowParams.x = if (collapsed) {
+                collapsedRestingX(app, windowParams.width)
+            } else {
+                expandedRestingX(app, windowParams.width)
+            }
+            updateLayout(wm, text, windowParams)
+            persist(app)
+            if (!collapsed) scheduleAutoCollapse(text, wm, windowParams, app)
             true
         } catch (_: Exception) {
             resetState()
@@ -132,7 +146,7 @@ object FloatingKeepAlive {
         resetState()
     }
 
-    private fun buildParams(app: Context, prefs: android.content.SharedPreferences): WindowManager.LayoutParams {
+    private fun buildParams(app: Context, prefs: SharedPreferences): WindowManager.LayoutParams {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -149,120 +163,175 @@ object FloatingKeepAlive {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 0
-            // 存的位置可能是上个分辨率/旋转方向下的：applyState 里会夹回当前屏幕内
+            // 存的位置可能是上个分辨率/旋转方向下的：applyForm 之前会夹回当前屏幕内
             y = prefs.getInt(PREF_Y, dp(app, 160))
         }
     }
 
     /**
-     * 按当前的 [collapsed] / [side] 刷新尺寸、背景、内边距与横向贴边位置。
+     * 只按 [collapsed] / [side] 刷新文字、背景、内边距与尺寸，不动纵向位置。
      *
-     * 纵向保持原来的中心不动，只做屏幕内夹取，避免切换形态时窗口「往上跳」。
-     * [animate] 只控制横向是否滑动过渡：拖动过程中必须传 false，否则动画会和拖动抢位置。
+     * 纵向中心由调用方决定：动画过程中不在这里改，否则每帧都会把窗口「扶正」，
+     * 拖动时会出现回弹。
      */
-    private fun applyState(
-        target: TextView,
-        wm: WindowManager,
-        params: WindowManager.LayoutParams,
-        app: Context,
-        animate: Boolean,
-    ) {
-        val metrics = app.resources.displayMetrics
-        val previousHeight = if (params.height > 0) params.height else target.height
-        val hasPrevious = previousHeight > 0
-        val centerY = if (hasPrevious) params.y + previousHeight / 2 else params.y
-
+    private fun applyForm(target: TextView, layout: WindowManager.LayoutParams, app: Context) {
         if (collapsed) {
             target.text = ""
             target.setPadding(0, 0, 0, 0)
-            target.background = collapsedBackground(app)
-            params.width = dp(app, COLLAPSED_WIDTH_DP)
-            params.height = dp(app, COLLAPSED_HEIGHT_DP)
+            layout.width = dp(app, COLLAPSED_WIDTH_DP)
+            layout.height = dp(app, COLLAPSED_HEIGHT_DP)
         } else {
             target.text = label
             target.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
-            target.background = expandedBackground(app)
-            // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才有效，而这里立刻要算贴边横坐标
+            // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才生效，而这里立刻要算贴边横坐标
             target.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
-            params.width = target.measuredWidth
-            params.height = target.measuredHeight
+            layout.width = target.measuredWidth
+            layout.height = target.measuredHeight
         }
-
-        params.y = if (hasPrevious) centerY - params.height / 2 else centerY
-        params.y = params.y.coerceIn(0, (metrics.heightPixels - params.height).coerceAtLeast(0))
-
-        val maxX = (metrics.widthPixels - params.width).coerceAtLeast(0)
-        params.x = params.x.coerceIn(0, maxX)
-        val restingX = if (collapsed) {
-            if (side == SIDE_RIGHT) maxX else 0
-        } else {
-            if (side == SIDE_RIGHT) (maxX - dp(app, EDGE_INSET_DP)).coerceAtLeast(0) else dp(app, EDGE_INSET_DP)
-        }
-
-        updateLayout(wm, target, params)
-        if (animate) {
-            slideTo(target, wm, params, restingX)
-        } else {
-            cancelSlide()
-            params.x = restingX
-            updateLayout(wm, target, params)
-        }
-        persist(app)
+        // 背景跟着形态与贴边侧一起变：半圆的圆角方向取决于收在哪一边
+        target.background = if (collapsed) collapsedBackground(app) else expandedBackground(app)
     }
 
-    /** 已显示时更新文字：只有展开态需要重新量宽并重排，收起态把新文字留着下次展开用。 */
+    /** 把窗口夹在屏幕内并写入布局；纵向只保证可见，不强制居中。 */
+    private fun settleLayout(
+        wm: WindowManager,
+        target: TextView,
+        layout: WindowManager.LayoutParams,
+        app: Context,
+    ) {
+        val metrics = app.resources.displayMetrics
+        layout.x = layout.x.coerceIn(0, (metrics.widthPixels - layout.width).coerceAtLeast(0))
+        layout.y = layout.y.coerceIn(0, (metrics.heightPixels - layout.height).coerceAtLeast(0))
+        updateLayout(wm, target, layout)
+    }
+
+    /** 收起态的贴边横坐标：半圆外侧贴住屏幕边缘。 */
+    private fun collapsedRestingX(app: Context, width: Int): Int {
+        val maxX = (app.resources.displayMetrics.widthPixels - width).coerceAtLeast(0)
+        return if (side == SIDE_RIGHT) maxX else 0
+    }
+
+    /** 展开态的贴边横坐标：留出 [EDGE_INSET_DP] 的呼吸位，不贴死屏幕边。 */
+    private fun expandedRestingX(app: Context, width: Int): Int {
+        val metrics = app.resources.displayMetrics
+        val maxX = (metrics.widthPixels - width).coerceAtLeast(0)
+        return if (side == SIDE_RIGHT) (maxX - dp(app, EDGE_INSET_DP)).coerceAtLeast(0) else dp(app, EDGE_INSET_DP)
+    }
+
+    /** 已显示时更新文字：展开态要重新量宽重排，收起态把新文字留着下次展开用。 */
     private fun refreshLabel(target: TextView) {
         if (collapsed) return
         if (target.text.toString() == label) return
         val wm = windowManager ?: return
         val current = params ?: return
-        applyState(target, wm, current, target.context.applicationContext, animate = false)
+        val app = target.context.applicationContext
+        applyForm(target, current, app)
+        current.x = expandedRestingX(app, current.width)
+        settleLayout(wm, target, current, app)
+        persist(app)
     }
 
+    /**
+     * 展开：先保持胶囊形态平移到边缘，贴边后再变形并展开标签。
+     *
+     * 拖动过程中（[animate] = false）不做动画，直接就地切换形态，避免动画和拖动抢位置。
+     */
     private fun expand(
         target: TextView,
         wm: WindowManager,
-        params: WindowManager.LayoutParams,
+        layout: WindowManager.LayoutParams,
         app: Context,
+        animate: Boolean = true,
     ) {
         if (!collapsed) return
+        cancelSlide()
         collapsed = false
-        applyState(target, wm, params, app, animate = true)
+        if (!animate) {
+            applyForm(target, layout, app)
+            settleLayout(wm, target, layout, app)
+            persist(app)
+            return
+        }
+        val fromHeight = layout.height
+        val centerY = layout.y + fromHeight / 2
+        // 第一步：半圆先平移到屏幕边缘，形态仍是半圆
+        val approachX = if (side == SIDE_RIGHT) {
+            (app.resources.displayMetrics.widthPixels - layout.width).coerceAtLeast(0)
+        } else {
+            0
+        }
+        slideTo(target, wm, layout, approachX) {
+            // 第二步：贴边之后再变成胶囊，并修正尺寸变化带来的位置差
+            applyForm(target, layout, app)
+            layout.x = expandedRestingX(app, layout.width)
+            layout.y = centerY - layout.height / 2
+            settleLayout(wm, target, layout, app)
+            persist(app)
+        }
     }
 
+    /**
+     * 收起：先保持胶囊形态平移到最近的边缘，贴边后再收成半圆。
+     *
+     * 这正是「靠边后往左/往右收纳」的手感：位移与变形分成两段，不会看到窗口先在原地
+     * 缩成半圆再滑过去。
+     */
     private fun collapse(
         target: TextView,
         wm: WindowManager,
-        params: WindowManager.LayoutParams,
+        layout: WindowManager.LayoutParams,
         app: Context,
+        animate: Boolean = true,
     ) {
         if (collapsed) return
-        collapsed = true
+        cancelSlide()
         cancelAutoCollapse()
-        applyState(target, wm, params, app, animate = true)
+        collapsed = true
+        if (!animate) {
+            applyForm(target, layout, app)
+            layout.x = collapsedRestingX(app, layout.width)
+            settleLayout(wm, target, layout, app)
+            persist(app)
+            return
+        }
+        val centerY = layout.y + layout.height / 2
+        // 第一步：胶囊先滑到该贴的那一侧，形态保持胶囊
+        val approachX = if (side == SIDE_RIGHT) {
+            (app.resources.displayMetrics.widthPixels - layout.width).coerceAtLeast(0)
+        } else {
+            0
+        }
+        slideTo(target, wm, layout, approachX) {
+            // 第二步：贴边之后再收成半圆
+            applyForm(target, layout, app)
+            layout.x = collapsedRestingX(app, layout.width)
+            layout.y = centerY - layout.height / 2
+            settleLayout(wm, target, layout, app)
+            persist(app)
+        }
     }
 
-    /** 拖动松手：按窗口中心落在屏幕哪半边决定吸附方向，随后收起成半圆。 */
+    /** 拖动松手：按窗口中心落在屏幕哪半边决定吸附方向，随后贴边收起。 */
     private fun collapseToNearestSide(
         target: TextView,
         wm: WindowManager,
-        params: WindowManager.LayoutParams,
+        layout: WindowManager.LayoutParams,
         app: Context,
     ) {
         val metrics = app.resources.displayMetrics
-        val centerX = params.x + params.width / 2
+        val centerX = layout.x + layout.width / 2
         side = if (centerX > metrics.widthPixels / 2) SIDE_RIGHT else SIDE_LEFT
-        collapse(target, wm, params, app)
+        collapse(target, wm, layout, app, animate = true)
     }
 
     private fun scheduleAutoCollapse(
         target: TextView,
         wm: WindowManager,
-        params: WindowManager.LayoutParams,
+        layout: WindowManager.LayoutParams,
         app: Context,
     ) {
         cancelAutoCollapse()
-        val runnable = Runnable { collapse(target, wm, params, app) }
+        val runnable = Runnable { collapse(target, wm, layout, app, animate = true) }
         autoCollapse = runnable
         mainHandler.postDelayed(runnable, AUTO_COLLAPSE_DELAY_MS)
     }
@@ -272,16 +341,36 @@ object FloatingKeepAlive {
         autoCollapse = null
     }
 
-    private fun slideTo(target: TextView, wm: WindowManager, params: WindowManager.LayoutParams, toX: Int) {
+    /** 横向平移动画；[onEnd] 在第一段动作结束后执行，用来接第二段（贴边后变形）。 */
+    private fun slideTo(
+        target: TextView,
+        wm: WindowManager,
+        layout: WindowManager.LayoutParams,
+        toX: Int,
+        onEnd: () -> Unit,
+    ) {
         cancelSlide()
-        val fromX = params.x
-        if (fromX == toX) return
+        val fromX = layout.x
+        if (fromX == toX) {
+            onEnd()
+            return
+        }
         val animator = ValueAnimator.ofInt(fromX, toX).apply {
             duration = SLIDE_DURATION_MS
             addUpdateListener { running ->
-                params.x = running.animatedValue as Int
-                updateLayout(wm, target, params)
+                layout.x = running.animatedValue as Int
+                updateLayout(wm, target, layout)
             }
+            addListener(object : AnimatorListenerAdapter() {
+                private var done = false
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (done) return
+                    done = true
+                    slideAnimator = null
+                    onEnd()
+                }
+            })
         }
         slideAnimator = animator
         animator.start()
@@ -292,8 +381,8 @@ object FloatingKeepAlive {
         slideAnimator = null
     }
 
-    private fun updateLayout(wm: WindowManager, target: TextView, params: WindowManager.LayoutParams) {
-        runCatching { wm.updateViewLayout(target, params) }
+    private fun updateLayout(wm: WindowManager, target: TextView, layout: WindowManager.LayoutParams) {
+        runCatching { wm.updateViewLayout(target, layout) }
     }
 
     private fun persist(app: Context) {
@@ -315,7 +404,7 @@ object FloatingKeepAlive {
 
     private fun collapsedBackground(app: Context): GradientDrawable {
         val radius = dp(app, COLLAPSED_WIDTH_DP).toFloat()
-        // cornerRadii 顺序：左上、右上、右下、左下。只圆内侧那一对角，贴在边缘的一侧保持直角
+        // cornerRadii 顺序：左上、右上、右下、左下。只圆内侧那一对角，贴边的一侧保持直角
         val radii = if (side == SIDE_RIGHT) {
             floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
         } else {
@@ -332,13 +421,11 @@ object FloatingKeepAlive {
         setColor(OVERLAY_COLOR)
     }
 
-    /**
-     * 触摸：半圆上按下即展开；拖动期间只移动窗口；松手时靠边收起，未拖动的点按则进应用。
-     */
+    /** 触摸：展开态点按进应用；半圆上按下即展开；拖动松手贴边收纳。 */
     private fun attachTouch(
         target: TextView,
         wm: WindowManager,
-        params: WindowManager.LayoutParams,
+        layout: WindowManager.LayoutParams,
         app: Context,
     ) {
         var startX = 0
@@ -354,10 +441,10 @@ object FloatingKeepAlive {
                     cancelAutoCollapse()
                     dragging = false
                     wasCollapsed = collapsed
-                    // 半圆上按下就恢复成完整标签（不滑动：拖动要以此刻的位置为基准）
-                    expand(target, wm, params, app)
-                    startX = params.x
-                    startY = params.y
+                    // 半圆上按下就就地恢复成胶囊（不做位移）：拖动要以此刻位置为基准
+                    expand(target, wm, layout, app, animate = false)
+                    startX = layout.x
+                    startY = layout.y
                     touchX = event.rawX
                     touchY = event.rawY
                     true
@@ -370,28 +457,30 @@ object FloatingKeepAlive {
                     }
                     if (dragging) {
                         if (slideAnimator != null) {
-                            // 展开/收起的滑动还在跑：先停在当前位置重新取基准，否则两者互相覆盖
+                            // 收纳/展开的滑动还在跑：先停在当前位置重取基准，否则两者互相覆盖
                             cancelSlide()
-                            startX = params.x
-                            startY = params.y
+                            startX = layout.x
+                            startY = layout.y
                             touchX = event.rawX
                             touchY = event.rawY
                         }
-                        params.x = startX + (event.rawX - touchX).roundToInt()
-                        params.y = startY + (event.rawY - touchY).roundToInt()
-                        clampToScreen(app, params, params.width, params.height)
-                        updateLayout(wm, target, params)
+                        layout.x = startX + (event.rawX - touchX).roundToInt()
+                        layout.y = startY + (event.rawY - touchY).roundToInt()
+                        layout.x = layout.x.coerceIn(0, (app.resources.displayMetrics.widthPixels - layout.width).coerceAtLeast(0))
+                        layout.y = layout.y.coerceIn(0, (app.resources.displayMetrics.heightPixels - layout.height).coerceAtLeast(0))
+                        updateLayout(wm, target, layout)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
-                        collapseToNearestSide(target, wm, params, app)
-                    } else if (!wasCollapsed) {
-                        openApp(app)
+                        collapseToNearestSide(target, wm, layout, app)
+                    } else if (wasCollapsed) {
+                        // 从半圆点开：留着展开，[AUTO_COLLAPSE_DELAY_MS] 没操作就收回
+                        scheduleAutoCollapse(target, wm, layout, app)
                     } else {
-                        // 从半圆点开：留在展开态一会儿，超时自动收回原侧
-                        scheduleAutoCollapse(target, wm, params, app)
+                        // 展开态点按：进应用；再点一次同样会进应用
+                        openApp(app)
                     }
                     true
                 }
@@ -408,23 +497,11 @@ object FloatingKeepAlive {
         }
     }
 
-    /**
-     * 把悬浮窗位置夹在屏幕内。
-     *
-     * 保活依赖「窗口真的可见」：拖到屏幕外会既找不回来、又可能不被系统计为可见进程，
-     * 所以这里不允许拖出屏幕；尺寸未知（首帧布局前）时按 0 处理，至少保证左上角在屏内。
-     */
-    private fun clampToScreen(context: Context, params: WindowManager.LayoutParams, viewW: Int, viewH: Int) {
-        val metrics = context.resources.displayMetrics
-        val maxX = (metrics.widthPixels - viewW).coerceAtLeast(0)
-        val maxY = (metrics.heightPixels - viewH).coerceAtLeast(0)
-        params.x = params.x.coerceIn(0, maxX)
-        params.y = params.y.coerceIn(0, maxY)
-    }
-
     private fun unspecifiedMeasureSpec(): Int =
         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
 
     private fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).roundToInt()
+
+    private const val PREFS = "aigw_overlay"
 }
