@@ -34,7 +34,8 @@ import kotlin.math.roundToInt
  * 收纳分两步走，先贴边再变形：胶囊先平移到最近的边缘，贴住之后再收成半圆；
  * 这样「往边缘滑」和「变成半圆」是两个连续动作，而不是先变形再平移。
  *
- * 展开后 [AUTO_COLLAPSE_DELAY_MS] 内没有操作会自动收回同侧，不长期占屏。
+ * 展开后 [AUTO_COLLAPSE_DELAY_MS] 内没有操作会自动收回同侧，不长期占屏；
+ * 点按跳转应用同样计时，切到应用里之后悬浮窗照样会收拢贴边。
  *
  * 全部方法必须在主线程调用；窗口用 try/catch 包住——权限被收回或系统拒绝时只返回 false，
  * 不影响网关本身运行。
@@ -481,6 +482,8 @@ object FloatingKeepAlive {
                     } else {
                         // 展开态点按：进应用；再点一次同样会进应用
                         openApp(app)
+                        // 跳转后同样要按时收纳：漏掉这句会让悬浮窗停在展开态、永不贴边
+                        scheduleAutoCollapse(target, wm, layout, app)
                     }
                     true
                 }
