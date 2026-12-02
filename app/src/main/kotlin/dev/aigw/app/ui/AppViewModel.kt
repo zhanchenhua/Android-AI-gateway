@@ -84,6 +84,9 @@ private const val GOLD_PERSIST_DEBOUNCE_MS = 300L
 /** 项目仓库地址（GitHub）。 */
 private const val PROJECT_URL = "https://github.com/zhanchenhua/Android-AI-gateway"
 
+/** 上游仓库地址：本仓库 fork 自这里，界面上单独标注，便于回查原始实现。 */
+private const val UPSTREAM_URL = "https://github.com/xibai6668/Android-AI-gateway"
+
 /** 外观偏好：动态取色、明暗模式、页面底色与金色渐变两端。 */
 class AppearanceStore(private val store: KeyValueStore) {
     fun dynamicColor(): Boolean = store.read(KEY_DYNAMIC) == "1"
@@ -1976,6 +1979,12 @@ class AppViewModel(
     fun openProjectRepo() {
         if (!openBrowser(PROJECT_URL)) {
             _state.value = _state.value.copy(notice = "没有可用的浏览器，无法打开项目地址")
+        }
+    }
+
+    fun openUpstreamRepo() {
+        if (!openBrowser(UPSTREAM_URL)) {
+            _state.value = _state.value.copy(notice = "没有可用的浏览器，无法打开上游地址")
         }
     }
 

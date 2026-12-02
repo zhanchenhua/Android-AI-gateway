@@ -238,6 +238,13 @@ fun MeScreen(state: AppUiState, viewModel: AppViewModel, open: (SubPage) -> Unit
             "GitHub",
         ) { viewModel.openProjectRepo() }
 
+        EditorialRow(
+            "04.3",
+            "上游地址 · UPSTREAM",
+            "本仓库 fork 自该原始项目",
+            "xibai6668",
+        ) { viewModel.openUpstreamRepo() }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
