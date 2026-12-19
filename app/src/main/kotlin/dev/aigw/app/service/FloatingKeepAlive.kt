@@ -8,7 +8,10 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.ComponentCallbacks
 import android.content.SharedPreferences
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -20,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import dev.aigw.app.MainActivity
+import dev.aigw.app.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -59,7 +63,6 @@ object FloatingKeepAlive {
     private const val EXPANDED_CORNER_DP = 16
     /** 收起态的兔子 emoji 与字号。 */
     private const val RABBIT = "🐰"
-    private const val COLLAPSED_TEXT_SP = 20f
     private const val EXPANDED_TEXT_SP = 12f
 
     /** 展开时与边缘保持的距离，避免文字贴着屏幕边。 */
@@ -84,6 +87,8 @@ object FloatingKeepAlive {
     private var autoCollapse: Runnable? = null
     /** 屏幕旋转/尺寸变化监听：转屏后要把窗口重新贴回边缘。 */
     private var configCallbacks: ComponentCallbacks? = null
+    /** 收起态兔子图缓存，避免每次形态切换都重新解码 500×500 PNG。 */
+    private var rabbitBitmap: android.graphics.Bitmap? = null
 
     /** 是否已获得「显示在其他应用上层」权限。 */
     fun canDraw(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -188,8 +193,8 @@ object FloatingKeepAlive {
      */
     private fun applyForm(target: TextView, layout: WindowManager.LayoutParams, app: Context) {
         if (collapsed) {
-            target.text = RABBIT
-            target.textSize = COLLAPSED_TEXT_SP
+            // 收起态：图标就是透明底兔子图，不放文字
+            target.text = ""
             target.setPadding(0, 0, 0, 0)
             layout.width = dp(app, COLLAPSED_WIDTH_DP)
             layout.height = dp(app, COLLAPSED_HEIGHT_DP)
@@ -453,13 +458,12 @@ object FloatingKeepAlive {
         appContext = null
     }
 
-    private fun collapsedBackground(app: Context): GradientDrawable {
-        // 圆形底：四个角都圆，兔子居中放在圆里
-        val radius = dp(app, COLLAPSED_WIDTH_DP) / 2f
-        return GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(OVERLAY_COLOR)
-        }
+    /** 收起态背景：直接用透明底的兔子图本身作为悬浮窗图标（无圆底、无描边）。 */
+    private fun collapsedBackground(app: Context): Drawable {
+        val res = app.resources
+        val bitmap = rabbitBitmap ?: BitmapFactory.decodeResource(res, R.drawable.ic_overlay_rabbit)
+            .also { rabbitBitmap = it }
+        return BitmapDrawable(res, bitmap).apply { setAntiAlias(true) }
     }
 
     private fun expandedBackground(app: Context): GradientDrawable = GradientDrawable().apply {
