@@ -5,6 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.ComponentCallbacks
 import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -70,11 +72,14 @@ object FloatingKeepAlive {
     private var view: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var windowManager: WindowManager? = null
+    private var appContext: Context? = null
     private var label: String = ""
     private var collapsed: Boolean = true
     private var side: String = SIDE_LEFT
     private var slideAnimator: ValueAnimator? = null
     private var autoCollapse: Runnable? = null
+    /** 屏幕旋转/尺寸变化监听：转屏后要把窗口重新贴回边缘。 */
+    private var configCallbacks: ComponentCallbacks? = null
 
     /** 是否已获得「显示在其他应用上层」权限。 */
     fun canDraw(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -120,6 +125,7 @@ object FloatingKeepAlive {
             view = text
             params = windowParams
             windowManager = wm
+            appContext = app
             // 首帧直接落到目标形态与贴边位置，避免启动时先闪在屏幕中间
             applyForm(text, windowParams, app)
             windowParams.x = if (collapsed) {
@@ -129,6 +135,7 @@ object FloatingKeepAlive {
             }
             updateLayout(wm, text, windowParams)
             persist(app)
+            registerConfigListener(app)
             if (!collapsed) scheduleAutoCollapse(text, wm, windowParams, app)
             true
         } catch (_: Exception) {
@@ -395,12 +402,49 @@ object FloatingKeepAlive {
             .apply()
     }
 
+    /** 注册屏幕尺寸/配置变化监听（含旋转），首次注册失败时保持静默，不影响悬浮窗本身。 */
+    private fun registerConfigListener(app: Context) {
+        if (configCallbacks != null) return
+        val callbacks = object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                realignOnRotation()
+            }
+            @Suppress("DEPRECATION")
+            override fun onLowMemory() {}
+        }
+        runCatching { app.registerComponentCallbacks(callbacks) }
+            .onSuccess { configCallbacks = callbacks }
+    }
+
+    /**
+     * 旋转/尺寸变化后重新贴边：上次贴边的横坐标是按旧屏幕宽度算的，转屏后会停在屏幕中间。
+     * 这里按当前形态（收起半圆 / 展开胶囊）重算贴边横坐标，并把纵向夹回屏内。
+     */
+    private fun realignOnRotation() {
+        val target = view ?: return
+        val wm = windowManager ?: return
+        val layout = params ?: return
+        val app = appContext ?: target.context.applicationContext ?: return
+        cancelSlide()
+        applyForm(target, layout, app)
+        layout.x = if (collapsed) {
+            collapsedRestingX(app, layout.width)
+        } else {
+            expandedRestingX(app, layout.width)
+        }
+        settleLayout(wm, target, layout, app)
+        persist(app)
+    }
+
     private fun resetState() {
         view = null
         params = null
         windowManager = null
         slideAnimator = null
         autoCollapse = null
+        configCallbacks?.let { runCatching { appContext?.unregisterComponentCallbacks(it) } }
+        configCallbacks = null
+        appContext = null
     }
 
     private fun collapsedBackground(app: Context): GradientDrawable {
