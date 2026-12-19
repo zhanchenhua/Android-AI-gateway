@@ -30,11 +30,11 @@ import kotlin.math.roundToInt
  * 后台回收优先级低于纯后台服务；它只影响系统回收，不改变任何上游行为。
  *
  * 只有两种形态，都保持「可见」这一前提：
- * - 收起：贴住屏幕左/右边缘的半圆（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]，只圆内侧）；
+ * - 收起：贴住屏幕左/右边缘的圆形兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]）；
  * - 展开：原来的「网关 8790」绿色胶囊标签。
  *
- * 收纳分两步走，先贴边再变形：胶囊先平移到最近的边缘，贴住之后再收成半圆；
- * 这样「往边缘滑」和「变成半圆」是两个连续动作，而不是先变形再平移。
+ * 收纳分两步走，先贴边再变形：胶囊先平移到最近的边缘，贴住之后再收成兔子图标；
+ * 这样「往边缘滑」和「变成兔子」是两个连续动作，而不是先变形再平移。
  *
  * 展开后 [AUTO_COLLAPSE_DELAY_MS] 内没有操作会自动收回同侧，不长期占屏；
  * 点按跳转应用同样计时，切到应用里之后悬浮窗照样会收拢贴边。
@@ -53,16 +53,20 @@ object FloatingKeepAlive {
     private const val SIDE_LEFT = "left"
     private const val SIDE_RIGHT = "right"
 
-    /** 半圆的宽即半径，高为两倍宽，内侧两个圆角正好拼成一个半圆。 */
-    private const val COLLAPSED_WIDTH_DP = 18
-    private const val COLLAPSED_HEIGHT_DP = 36
-    private const val EXPANDED_CORNER_DP = 14
+    /** 收起态：圆形底 + 兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]）。 */
+    private const val COLLAPSED_WIDTH_DP = 40
+    private const val COLLAPSED_HEIGHT_DP = 40
+    private const val EXPANDED_CORNER_DP = 16
+    /** 收起态的兔子 emoji 与字号。 */
+    private const val RABBIT = "🐰"
+    private const val COLLAPSED_TEXT_SP = 20f
+    private const val EXPANDED_TEXT_SP = 12f
 
     /** 展开时与边缘保持的距离，避免文字贴着屏幕边。 */
     private const val EDGE_INSET_DP = 4
     private const val DRAG_SLOP_DP = 4
 
-    /** 点开后多久没有操作就收回半圆。 */
+    /** 点开后多久没有操作就收回兔子图标。 */
     private const val AUTO_COLLAPSE_DELAY_MS = 3000L
     private const val SLIDE_DURATION_MS = 160L
     private const val OVERLAY_COLOR = 0xB32E7D32.toInt()
@@ -117,7 +121,7 @@ object FloatingKeepAlive {
             val windowParams = buildParams(app, prefs)
             val text = TextView(app).apply {
                 setTextColor(0xFFFFFFFF.toInt())
-                textSize = 11f
+                textSize = EXPANDED_TEXT_SP
                 gravity = Gravity.CENTER
             }
             wm.addView(text, windowParams)
@@ -184,19 +188,21 @@ object FloatingKeepAlive {
      */
     private fun applyForm(target: TextView, layout: WindowManager.LayoutParams, app: Context) {
         if (collapsed) {
-            target.text = ""
+            target.text = RABBIT
+            target.textSize = COLLAPSED_TEXT_SP
             target.setPadding(0, 0, 0, 0)
             layout.width = dp(app, COLLAPSED_WIDTH_DP)
             layout.height = dp(app, COLLAPSED_HEIGHT_DP)
         } else {
-            target.text = label
+            target.text = "$RABBIT $label"
+            target.textSize = EXPANDED_TEXT_SP
             target.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
             // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才生效，而这里立刻要算贴边横坐标
             target.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
             layout.width = target.measuredWidth
             layout.height = target.measuredHeight
         }
-        // 背景跟着形态与贴边侧一起变：半圆的圆角方向取决于收在哪一边
+        // 背景跟着形态变：收起是圆形兔子底，展开是圆角胶囊
         target.background = if (collapsed) collapsedBackground(app) else expandedBackground(app)
     }
 
@@ -213,7 +219,7 @@ object FloatingKeepAlive {
         updateLayout(wm, target, layout)
     }
 
-    /** 收起态的贴边横坐标：半圆外侧贴住屏幕边缘。 */
+    /** 收起态的贴边横坐标：兔子图标外侧贴住屏幕边缘。 */
     private fun collapsedRestingX(app: Context, width: Int): Int {
         val maxX = (app.resources.displayMetrics.widthPixels - width).coerceAtLeast(0)
         return if (side == SIDE_RIGHT) maxX else 0
@@ -262,7 +268,7 @@ object FloatingKeepAlive {
         }
         val fromHeight = layout.height
         val centerY = layout.y + fromHeight / 2
-        // 第一步：半圆先平移到屏幕边缘，形态仍是半圆
+        // 第一步：兔子圆形先平移到屏幕边缘，形态仍是收起态
         val approachX = if (side == SIDE_RIGHT) {
             (app.resources.displayMetrics.widthPixels - layout.width).coerceAtLeast(0)
         } else {
@@ -279,10 +285,10 @@ object FloatingKeepAlive {
     }
 
     /**
-     * 收起：先保持胶囊形态平移到最近的边缘，贴边后再收成半圆。
+     * 收起：先保持胶囊形态平移到最近的边缘，贴边后再收成兔子图标。
      *
      * 这正是「靠边后往左/往右收纳」的手感：位移与变形分成两段，不会看到窗口先在原地
-     * 缩成半圆再滑过去。
+     * 缩成兔子再滑过去。
      */
     private fun collapse(
         target: TextView,
@@ -310,7 +316,7 @@ object FloatingKeepAlive {
             0
         }
         slideTo(target, wm, layout, approachX) {
-            // 第二步：贴边之后再收成半圆
+            // 第二步：贴边之后再收成兔子图标
             applyForm(target, layout, app)
             layout.x = collapsedRestingX(app, layout.width)
             layout.y = centerY - layout.height / 2
@@ -418,7 +424,7 @@ object FloatingKeepAlive {
 
     /**
      * 旋转/尺寸变化后重新贴边：上次贴边的横坐标是按旧屏幕宽度算的，转屏后会停在屏幕中间。
-     * 这里按当前形态（收起半圆 / 展开胶囊）重算贴边横坐标，并把纵向夹回屏内。
+     * 这里按当前形态（收起兔子 / 展开胶囊）重算贴边横坐标，并把纵向夹回屏内。
      */
     private fun realignOnRotation() {
         val target = view ?: return
@@ -448,15 +454,10 @@ object FloatingKeepAlive {
     }
 
     private fun collapsedBackground(app: Context): GradientDrawable {
-        val radius = dp(app, COLLAPSED_WIDTH_DP).toFloat()
-        // cornerRadii 顺序：左上、右上、右下、左下。只圆内侧那一对角，贴边的一侧保持直角
-        val radii = if (side == SIDE_RIGHT) {
-            floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
-        } else {
-            floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
-        }
+        // 圆形底：四个角都圆，兔子居中放在圆里
+        val radius = dp(app, COLLAPSED_WIDTH_DP) / 2f
         return GradientDrawable().apply {
-            cornerRadii = radii
+            cornerRadius = radius
             setColor(OVERLAY_COLOR)
         }
     }
@@ -466,7 +467,7 @@ object FloatingKeepAlive {
         setColor(OVERLAY_COLOR)
     }
 
-    /** 触摸：展开态点按进应用；半圆上按下即展开；拖动松手贴边收纳。 */
+    /** 触摸：展开态点按进应用；兔子上按下即展开；拖动松手贴边收纳。 */
     private fun attachTouch(
         target: TextView,
         wm: WindowManager,
@@ -486,7 +487,7 @@ object FloatingKeepAlive {
                     cancelAutoCollapse()
                     dragging = false
                     wasCollapsed = collapsed
-                    // 半圆上按下就就地恢复成胶囊（不做位移）：拖动要以此刻位置为基准
+                    // 兔子上按下就就地恢复成胶囊（不做位移）：拖动要以此刻位置为基准
                     expand(target, wm, layout, app, animate = false)
                     startX = layout.x
                     startY = layout.y
@@ -521,7 +522,7 @@ object FloatingKeepAlive {
                     if (dragging) {
                         collapseToNearestSide(target, wm, layout, app)
                     } else if (wasCollapsed) {
-                        // 从半圆点开：留着展开，[AUTO_COLLAPSE_DELAY_MS] 没操作就收回
+                        // 从兔子点开：留着展开，[AUTO_COLLAPSE_DELAY_MS] 没操作就收回
                         scheduleAutoCollapse(target, wm, layout, app)
                     } else {
                         // 展开态点按：进应用；再点一次同样会进应用
