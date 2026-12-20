@@ -10,8 +10,6 @@ import android.content.ComponentCallbacks
 import android.content.SharedPreferences
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -21,6 +19,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import dev.aigw.app.MainActivity
 import dev.aigw.app.R
@@ -57,7 +57,7 @@ object FloatingKeepAlive {
     private const val SIDE_LEFT = "left"
     private const val SIDE_RIGHT = "right"
 
-    /** 收起态：圆形底 + 兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]）。 */
+    /** 收起态：透明底兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]）。 */
     private const val COLLAPSED_WIDTH_DP = 40
     private const val COLLAPSED_HEIGHT_DP = 40
     private const val EXPANDED_CORNER_DP = 16
@@ -76,7 +76,11 @@ object FloatingKeepAlive {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var view: TextView? = null
+    private var view: FrameLayout? = null
+    /** 收起态的兔子图标；贴左边时耳朵朝右，贴右边时镜像朝左。 */
+    private var iconView: ImageView? = null
+    /** 展开态的胶囊文字。 */
+    private var textView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var windowManager: WindowManager? = null
     private var appContext: Context? = null
@@ -124,28 +128,38 @@ object FloatingKeepAlive {
         collapsed = prefs.getBoolean(PREF_COLLAPSED, true)
         return try {
             val windowParams = buildParams(app, prefs)
+            // 根容器：收起态显示兔子 ImageView，展开态显示文字 TextView
+            val root = FrameLayout(app)
+            val icon = ImageView(app).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(rabbitIcon(app))
+            }
             val text = TextView(app).apply {
                 setTextColor(0xFFFFFFFF.toInt())
                 textSize = EXPANDED_TEXT_SP
                 gravity = Gravity.CENTER
             }
-            wm.addView(text, windowParams)
-            attachTouch(text, wm, windowParams, app)
-            view = text
+            root.addView(icon, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            root.addView(text, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            iconView = icon
+            textView = text
+            wm.addView(root, windowParams)
+            attachTouch(root, wm, windowParams, app)
+            view = root
             params = windowParams
             windowManager = wm
             appContext = app
             // 首帧直接落到目标形态与贴边位置，避免启动时先闪在屏幕中间
-            applyForm(text, windowParams, app)
+            applyForm(root, windowParams, app)
             windowParams.x = if (collapsed) {
                 collapsedRestingX(app, windowParams.width)
             } else {
                 expandedRestingX(app, windowParams.width)
             }
-            updateLayout(wm, text, windowParams)
+            updateLayout(wm, root, windowParams)
             persist(app)
             registerConfigListener(app)
-            if (!collapsed) scheduleAutoCollapse(text, wm, windowParams, app)
+            if (!collapsed) scheduleAutoCollapse(root, wm, windowParams, app)
             true
         } catch (_: Exception) {
             resetState()
@@ -191,30 +205,44 @@ object FloatingKeepAlive {
      * 纵向中心由调用方决定：动画过程中不在这里改，否则每帧都会把窗口「扶正」，
      * 拖动时会出现回弹。
      */
-    private fun applyForm(target: TextView, layout: WindowManager.LayoutParams, app: Context) {
+    private fun applyForm(target: FrameLayout, layout: WindowManager.LayoutParams, app: Context) {
+        val icon = iconView
+        val text = textView
         if (collapsed) {
-            // 收起态：图标就是透明底兔子图，不放文字
-            target.text = ""
+            // 收起态：只显示兔子图标，不设底色（透明 PNG 自身就是图标）
+            text?.visibility = View.GONE
+            icon?.visibility = View.VISIBLE
+            // 贴左边时耳朵朝右（原图方向），贴右边时水平镜像让耳朵朝左
+            icon?.scaleX = if (side == SIDE_RIGHT) -1f else 1f
+            target.background = null
             target.setPadding(0, 0, 0, 0)
             layout.width = dp(app, COLLAPSED_WIDTH_DP)
             layout.height = dp(app, COLLAPSED_HEIGHT_DP)
         } else {
-            target.text = "$RABBIT $label"
-            target.textSize = EXPANDED_TEXT_SP
-            target.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
+            icon?.visibility = View.GONE
+            text?.visibility = View.VISIBLE
+            text?.text = "$RABBIT $label"
+            text?.textSize = EXPANDED_TEXT_SP
+            target.setPadding(0, 0, 0, 0)
+            text?.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
+            target.background = expandedBackground(app)
             // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才生效，而这里立刻要算贴边横坐标
-            target.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
-            layout.width = target.measuredWidth
-            layout.height = target.measuredHeight
+            text?.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
+            layout.width = (text?.measuredWidth ?: 0).coerceAtLeast(dp(app, COLLAPSED_WIDTH_DP))
+            layout.height = (text?.measuredHeight ?: 0).coerceAtLeast(dp(app, COLLAPSED_HEIGHT_DP))
         }
-        // 背景跟着形态变：收起是圆形兔子底，展开是圆角胶囊
-        target.background = if (collapsed) collapsedBackground(app) else expandedBackground(app)
+    }
+
+    /** 收起态的兔子位图（带缓存，避免每次形态切换都重新解码 500×500 PNG）。 */
+    private fun rabbitIcon(app: Context): android.graphics.Bitmap? {
+        return rabbitBitmap ?: BitmapFactory.decodeResource(app.resources, R.drawable.ic_overlay_rabbit)
+            ?.also { rabbitBitmap = it }
     }
 
     /** 把窗口夹在屏幕内并写入布局；纵向只保证可见，不强制居中。 */
     private fun settleLayout(
         wm: WindowManager,
-        target: TextView,
+        target: FrameLayout,
         layout: WindowManager.LayoutParams,
         app: Context,
     ) {
@@ -238,9 +266,9 @@ object FloatingKeepAlive {
     }
 
     /** 已显示时更新文字：展开态要重新量宽重排，收起态把新文字留着下次展开用。 */
-    private fun refreshLabel(target: TextView) {
+    private fun refreshLabel(target: FrameLayout) {
         if (collapsed) return
-        if (target.text.toString() == label) return
+        if (textView?.text?.toString() == "$RABBIT $label") return
         val wm = windowManager ?: return
         val current = params ?: return
         val app = target.context.applicationContext
@@ -256,7 +284,7 @@ object FloatingKeepAlive {
      * 拖动过程中（[animate] = false）不做动画，直接就地切换形态，避免动画和拖动抢位置。
      */
     private fun expand(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -296,7 +324,7 @@ object FloatingKeepAlive {
      * 缩成兔子再滑过去。
      */
     private fun collapse(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -332,7 +360,7 @@ object FloatingKeepAlive {
 
     /** 拖动松手：按窗口中心落在屏幕哪半边决定吸附方向，随后贴边收起。 */
     private fun collapseToNearestSide(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -344,7 +372,7 @@ object FloatingKeepAlive {
     }
 
     private fun scheduleAutoCollapse(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -362,7 +390,7 @@ object FloatingKeepAlive {
 
     /** 横向平移动画；[onEnd] 在第一段动作结束后执行，用来接第二段（贴边后变形）。 */
     private fun slideTo(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         toX: Int,
@@ -400,7 +428,7 @@ object FloatingKeepAlive {
         slideAnimator = null
     }
 
-    private fun updateLayout(wm: WindowManager, target: TextView, layout: WindowManager.LayoutParams) {
+    private fun updateLayout(wm: WindowManager, target: FrameLayout, layout: WindowManager.LayoutParams) {
         runCatching { wm.updateViewLayout(target, layout) }
     }
 
@@ -449,6 +477,8 @@ object FloatingKeepAlive {
 
     private fun resetState() {
         view = null
+        iconView = null
+        textView = null
         params = null
         windowManager = null
         slideAnimator = null
@@ -458,14 +488,6 @@ object FloatingKeepAlive {
         appContext = null
     }
 
-    /** 收起态背景：直接用透明底的兔子图本身作为悬浮窗图标（无圆底、无描边）。 */
-    private fun collapsedBackground(app: Context): Drawable {
-        val res = app.resources
-        val bitmap = rabbitBitmap ?: BitmapFactory.decodeResource(res, R.drawable.ic_overlay_rabbit)
-            .also { rabbitBitmap = it }
-        return BitmapDrawable(res, bitmap).apply { setAntiAlias(true) }
-    }
-
     private fun expandedBackground(app: Context): GradientDrawable = GradientDrawable().apply {
         cornerRadius = dp(app, EXPANDED_CORNER_DP).toFloat()
         setColor(OVERLAY_COLOR)
@@ -473,7 +495,7 @@ object FloatingKeepAlive {
 
     /** 触摸：展开态点按进应用；兔子上按下即展开；拖动松手贴边收纳。 */
     private fun attachTouch(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
