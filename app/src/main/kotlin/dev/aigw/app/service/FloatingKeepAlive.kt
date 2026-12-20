@@ -239,10 +239,15 @@ object FloatingKeepAlive {
             val widthPx = (heightPx * CARROT_ASPECT).roundToInt()
             layout.width = widthPx
             layout.height = heightPx
-            // 文字落在橙色主体中心：先量文字宽，再把起始内边距推到 0.65 宽处居中
+            // 橘色靠贴边一侧、绿叶朝内侧：原图绿叶在左、橘色在右
+            // 贴右边：原图即可（橘在右靠边）；贴左边：水平镜像（橘翻到左边靠边）
+            val mirrored = side != SIDE_RIGHT
+            carrot?.scaleX = if (mirrored) -1f else 1f
+            // 文字落在橙色主体中心：先量文字宽，再把起始内边距推到橙色中心处
             text?.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
             val textWidth = text?.measuredWidth ?: 0
-            val startPad = (widthPx * CARROT_TEXT_CENTER_RATIO - textWidth / 2f).roundToInt().coerceAtLeast(0)
+            val centerRatio = if (mirrored) 1f - CARROT_TEXT_CENTER_RATIO else CARROT_TEXT_CENTER_RATIO
+            val startPad = (widthPx * centerRatio - textWidth / 2f).roundToInt().coerceAtLeast(0)
             text?.setPadding(startPad, 0, 0, 0)
             target.setPadding(0, 0, 0, 0)
         }
