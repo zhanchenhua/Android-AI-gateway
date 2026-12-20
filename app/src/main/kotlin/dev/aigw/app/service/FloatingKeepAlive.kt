@@ -212,8 +212,8 @@ object FloatingKeepAlive {
             // 收起态：只显示兔子图标，不设底色（透明 PNG 自身就是图标）
             text?.visibility = View.GONE
             icon?.visibility = View.VISIBLE
-            // 贴左边时耳朵朝右（原图方向），贴右边时水平镜像让耳朵朝左
-            icon?.scaleX = if (side == SIDE_RIGHT) -1f else 1f
+            // 耳朵朝向屏幕内侧：贴左边顺时针转 90°（耳朵朝右），贴右边逆时针转 90°（耳朵朝左）
+            icon?.rotation = if (side == SIDE_RIGHT) -90f else 90f
             target.background = null
             target.setPadding(0, 0, 0, 0)
             layout.width = dp(app, COLLAPSED_WIDTH_DP)
