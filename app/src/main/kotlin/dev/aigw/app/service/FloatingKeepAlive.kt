@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.ComponentCallbacks
 import android.content.SharedPreferences
-import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -91,8 +90,6 @@ object FloatingKeepAlive {
     private var autoCollapse: Runnable? = null
     /** 屏幕旋转/尺寸变化监听：转屏后要把窗口重新贴回边缘。 */
     private var configCallbacks: ComponentCallbacks? = null
-    /** 收起态兔子图缓存，避免每次形态切换都重新解码 500×500 PNG。 */
-    private var rabbitBitmap: android.graphics.Bitmap? = null
 
     /** 是否已获得「显示在其他应用上层」权限。 */
     fun canDraw(context: Context): Boolean = Settings.canDrawOverlays(context)
@@ -132,7 +129,7 @@ object FloatingKeepAlive {
             val root = FrameLayout(app)
             val icon = ImageView(app).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageBitmap(rabbitIcon(app))
+                setImageResource(R.drawable.ic_overlay_rabbit)
             }
             val text = TextView(app).apply {
                 setTextColor(0xFFFFFFFF.toInt())
@@ -231,12 +228,6 @@ object FloatingKeepAlive {
             layout.width = (text?.measuredWidth ?: 0).coerceAtLeast(dp(app, COLLAPSED_WIDTH_DP))
             layout.height = (text?.measuredHeight ?: 0).coerceAtLeast(dp(app, COLLAPSED_HEIGHT_DP))
         }
-    }
-
-    /** 收起态的兔子位图（带缓存，避免每次形态切换都重新解码 500×500 PNG）。 */
-    private fun rabbitIcon(app: Context): android.graphics.Bitmap? {
-        return rabbitBitmap ?: BitmapFactory.decodeResource(app.resources, R.drawable.ic_overlay_rabbit)
-            ?.also { rabbitBitmap = it }
     }
 
     /** 把窗口夹在屏幕内并写入布局；纵向只保证可见，不强制居中。 */
