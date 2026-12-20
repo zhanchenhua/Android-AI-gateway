@@ -61,8 +61,8 @@ object FloatingKeepAlive {
     /** 展开态胡萝卜底图高度，宽度按 257:108.46 的比例推导。 */
     private const val EXPANDED_HEIGHT_DP = 44
     private const val CARROT_ASPECT = 257f / 108.46f
-    /** 胡萝卜橙色主体中心在整图横向的位置（约占宽度的 65%）。 */
-    private const val CARROT_TEXT_CENTER_RATIO = 0.65f
+    /** 胡萝卜橙色主体中心在整图横向的位置：橙色区 x=160..508 / 图宽 514 → 中心 0.6488。 */
+    private const val CARROT_TEXT_CENTER_RATIO = 0.6488f
     /** 收起态的兔子 emoji 与字号。 */
     private const val EXPANDED_TEXT_SP = 12f
 
@@ -243,12 +243,20 @@ object FloatingKeepAlive {
             // 贴右边：原图即可（橘在右靠边）；贴左边：水平镜像（橘翻到左边靠边）
             val mirrored = side != SIDE_RIGHT
             carrot?.scaleX = if (mirrored) -1f else 1f
-            // 文字落在橙色主体中心：先量文字宽，再把起始内边距推到橙色中心处
+            // 文字落在橙色主体中心：用 leftMargin 定位文字块，避免 padding 与 gravity 叠加造成偏移
+            text?.setPadding(0, 0, 0, 0)
             text?.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
             val textWidth = text?.measuredWidth ?: 0
             val centerRatio = if (mirrored) 1f - CARROT_TEXT_CENTER_RATIO else CARROT_TEXT_CENTER_RATIO
-            val startPad = (widthPx * centerRatio - textWidth / 2f).roundToInt().coerceAtLeast(0)
-            text?.setPadding(startPad, 0, 0, 0)
+            val leftMargin = (widthPx * centerRatio - textWidth / 2f).roundToInt()
+                .coerceIn(0, (widthPx - textWidth).coerceAtLeast(0))
+            (text?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = FrameLayout.LayoutParams.WRAP_CONTENT
+                lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                lp.leftMargin = leftMargin
+                lp.gravity = Gravity.CENTER_VERTICAL
+                text?.layoutParams = lp
+            }
             target.setPadding(0, 0, 0, 0)
         }
     }
