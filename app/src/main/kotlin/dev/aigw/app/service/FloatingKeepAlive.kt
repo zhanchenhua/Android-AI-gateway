@@ -9,7 +9,6 @@ import android.content.res.Configuration
 import android.content.ComponentCallbacks
 import android.content.SharedPreferences
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -57,11 +56,14 @@ object FloatingKeepAlive {
     private const val SIDE_RIGHT = "right"
 
     /** 收起态：透明底兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]）。 */
-    private const val COLLAPSED_WIDTH_DP = 40
-    private const val COLLAPSED_HEIGHT_DP = 40
-    private const val EXPANDED_CORNER_DP = 16
+    private const val COLLAPSED_WIDTH_DP = 27
+    private const val COLLAPSED_HEIGHT_DP = 27
+    /** 展开态胡萝卜底图高度，宽度按 257:108.46 的比例推导。 */
+    private const val EXPANDED_HEIGHT_DP = 44
+    private const val CARROT_ASPECT = 257f / 108.46f
+    /** 胡萝卜橙色主体中心在整图横向的位置（约占宽度的 65%）。 */
+    private const val CARROT_TEXT_CENTER_RATIO = 0.65f
     /** 收起态的兔子 emoji 与字号。 */
-    private const val RABBIT = "🐰"
     private const val EXPANDED_TEXT_SP = 12f
 
     /** 展开时与边缘保持的距离，避免文字贴着屏幕边。 */
@@ -71,7 +73,6 @@ object FloatingKeepAlive {
     /** 点开后多久没有操作就收回兔子图标。 */
     private const val AUTO_COLLAPSE_DELAY_MS = 3000L
     private const val SLIDE_DURATION_MS = 160L
-    private const val OVERLAY_COLOR = 0xB32E7D32.toInt()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -80,6 +81,8 @@ object FloatingKeepAlive {
     private var iconView: ImageView? = null
     /** 展开态的胶囊文字。 */
     private var textView: TextView? = null
+    /** 展开态的胡萝卜底图。 */
+    private var carrotView: ImageView? = null
     private var params: WindowManager.LayoutParams? = null
     private var windowManager: WindowManager? = null
     private var appContext: Context? = null
@@ -131,14 +134,21 @@ object FloatingKeepAlive {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageResource(R.drawable.ic_overlay_rabbit)
             }
+            val carrot = ImageView(app).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setImageResource(R.drawable.ic_overlay_carrot)
+                visibility = View.GONE
+            }
             val text = TextView(app).apply {
-                setTextColor(0xFFFFFFFF.toInt())
+                setTextColor(0xFF332C2B.toInt())
                 textSize = EXPANDED_TEXT_SP
                 gravity = Gravity.CENTER
             }
             root.addView(icon, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            root.addView(carrot, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             root.addView(text, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             iconView = icon
+            carrotView = carrot
             textView = text
             wm.addView(root, windowParams)
             attachTouch(root, wm, windowParams, app)
@@ -204,10 +214,12 @@ object FloatingKeepAlive {
      */
     private fun applyForm(target: FrameLayout, layout: WindowManager.LayoutParams, app: Context) {
         val icon = iconView
+        val carrot = carrotView
         val text = textView
         if (collapsed) {
-            // 收起态：只显示兔子图标，不设底色（透明 PNG 自身就是图标）
+            // 收起态：只显示兔子图标，不设底色（矢量图自身就是图标）
             text?.visibility = View.GONE
+            carrot?.visibility = View.GONE
             icon?.visibility = View.VISIBLE
             // 耳朵朝向屏幕内侧：贴左边顺时针转 90°（耳朵朝右），贴右边逆时针转 90°（耳朵朝左）
             icon?.rotation = if (side == SIDE_RIGHT) -90f else 90f
@@ -217,16 +229,22 @@ object FloatingKeepAlive {
             layout.height = dp(app, COLLAPSED_HEIGHT_DP)
         } else {
             icon?.visibility = View.GONE
+            carrot?.visibility = View.VISIBLE
             text?.visibility = View.VISIBLE
-            text?.text = "$RABBIT $label"
+            text?.text = label
             text?.textSize = EXPANDED_TEXT_SP
-            target.setPadding(0, 0, 0, 0)
-            text?.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
-            target.background = expandedBackground(app)
-            // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才生效，而这里立刻要算贴边横坐标
+            target.background = null
+            // 尺寸：高度固定，宽度按胡萝卜比例推导
+            val heightPx = dp(app, EXPANDED_HEIGHT_DP)
+            val widthPx = (heightPx * CARROT_ASPECT).roundToInt()
+            layout.width = widthPx
+            layout.height = heightPx
+            // 文字落在橙色主体中心：先量文字宽，再把起始内边距推到 0.65 宽处居中
             text?.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
-            layout.width = (text?.measuredWidth ?: 0).coerceAtLeast(dp(app, COLLAPSED_WIDTH_DP))
-            layout.height = (text?.measuredHeight ?: 0).coerceAtLeast(dp(app, COLLAPSED_HEIGHT_DP))
+            val textWidth = text?.measuredWidth ?: 0
+            val startPad = (widthPx * CARROT_TEXT_CENTER_RATIO - textWidth / 2f).roundToInt().coerceAtLeast(0)
+            text?.setPadding(startPad, 0, 0, 0)
+            target.setPadding(0, 0, 0, 0)
         }
     }
 
@@ -259,7 +277,7 @@ object FloatingKeepAlive {
     /** 已显示时更新文字：展开态要重新量宽重排，收起态把新文字留着下次展开用。 */
     private fun refreshLabel(target: FrameLayout) {
         if (collapsed) return
-        if (textView?.text?.toString() == "$RABBIT $label") return
+        if (textView?.text?.toString() == label) return
         val wm = windowManager ?: return
         val current = params ?: return
         val app = target.context.applicationContext
@@ -469,6 +487,7 @@ object FloatingKeepAlive {
     private fun resetState() {
         view = null
         iconView = null
+        carrotView = null
         textView = null
         params = null
         windowManager = null
@@ -477,11 +496,6 @@ object FloatingKeepAlive {
         configCallbacks?.let { runCatching { appContext?.unregisterComponentCallbacks(it) } }
         configCallbacks = null
         appContext = null
-    }
-
-    private fun expandedBackground(app: Context): GradientDrawable = GradientDrawable().apply {
-        cornerRadius = dp(app, EXPANDED_CORNER_DP).toFloat()
-        setColor(OVERLAY_COLOR)
     }
 
     /** 触摸：展开态点按进应用；兔子上按下即展开；拖动松手贴边收纳。 */
