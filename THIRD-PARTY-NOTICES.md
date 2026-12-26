@@ -241,6 +241,13 @@
   构建时排除了它声明的 `material3-window-size-class`（字节码未引用，且会把 Material3 顶到 alpha 版）。
   完整许可证文本见：https://github.com/compose-miuix-ui/miuix/blob/main/LICENSE
 
+### 15. 悬浮窗图标（自绘）
+
+- 位置：`app/src/main/res/drawable/ic_overlay_rabbit.xml`、`app/src/main/res/drawable/ic_overlay_carrot.xml`
+- 作者：本项目作者（zhanchenhua）自行绘制
+- 许可证：与项目整体授权一致（见 `LICENSE` 与「许可」一节）
+- 说明：由 CorelDRAW 2026 导出 SVG 后转为 Android VectorDrawable，仅用于悬浮窗的收起态与展开态图标，不含第三方素材。
+
 ## 二、官方文档与官方客户端（非代码借鉴）
 
 | 来源 | 用途 | 位置 |

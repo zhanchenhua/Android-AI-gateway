@@ -9,7 +9,6 @@ import android.content.res.Configuration
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,8 +17,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import dev.aigw.app.MainActivity
+import dev.aigw.app.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -30,8 +32,8 @@ import kotlin.math.roundToInt
  * 后台回收优先级低于纯后台服务；它只影响系统回收，不改变任何上游行为。
  *
  * 只有两种形态，都保持「可见」这一前提：
- * - 收起：贴住屏幕左/右边缘的半圆（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]，只圆内侧）；
- * - 展开：原来的「网关 8790」绿色胶囊标签。
+ * - 收起：贴住屏幕左/右边缘的兔子图标（[COLLAPSED_WIDTH_DP] × [COLLAPSED_HEIGHT_DP]，贴边侧旋转 90°）；
+ * - 展开：胡萝卜底图 + 文字标签（橘色靠贴边侧、绿叶朝屏内，文字居中在橘色主体上）。
  *
  * 收纳分两步走，先贴边再变形：胶囊先平移到最近的边缘，贴住之后再收成半圆；
  * 这样「往边缘滑」和「变成半圆」是两个连续动作，而不是先变形再平移。
@@ -54,9 +56,13 @@ object FloatingKeepAlive {
     private const val SIDE_RIGHT = "right"
 
     /** 半圆的宽即半径，高为两倍宽，内侧两个圆角正好拼成一个半圆。 */
-    private const val COLLAPSED_WIDTH_DP = 18
-    private const val COLLAPSED_HEIGHT_DP = 36
-    private const val EXPANDED_CORNER_DP = 14
+    private const val COLLAPSED_WIDTH_DP = 27
+    private const val COLLAPSED_HEIGHT_DP = 27
+    /** 展开态胡萝卜底图的高度，宽度按 257:108.46 的比例推导。 */
+    private const val EXPANDED_HEIGHT_DP = 44
+    private const val CARROT_ASPECT = 257f / 108.46f
+    /** 胡萝卜橙色主体中心在整图横向的位置（像素量测：橙色区 x=160..508 / 图宽 514）。 */
+    private const val CARROT_TEXT_CENTER_RATIO = 0.6488f
 
     /** 展开时与边缘保持的距离，避免文字贴着屏幕边。 */
     private const val EDGE_INSET_DP = 4
@@ -65,11 +71,13 @@ object FloatingKeepAlive {
     /** 点开后多久没有操作就收回半圆。 */
     private const val AUTO_COLLAPSE_DELAY_MS = 3000L
     private const val SLIDE_DURATION_MS = 160L
-    private const val OVERLAY_COLOR = 0xB32E7D32.toInt()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var view: TextView? = null
+    private var view: FrameLayout? = null
+    private var iconView: ImageView? = null
+    private var carrotView: ImageView? = null
+    private var textView: TextView? = null
     private var params: WindowManager.LayoutParams? = null
     private var windowManager: WindowManager? = null
     private var appContext: Context? = null
@@ -115,28 +123,47 @@ object FloatingKeepAlive {
         collapsed = prefs.getBoolean(PREF_COLLAPSED, true)
         return try {
             val windowParams = buildParams(app, prefs)
+            // 根容器：收起态显示兔子图标，展开态显示胡萝卜底 + 文字
+            val root = FrameLayout(app)
+            val icon = ImageView(app).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageResource(R.drawable.ic_overlay_rabbit)
+            }
+            val carrot = ImageView(app).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setImageResource(R.drawable.ic_overlay_carrot)
+                visibility = View.GONE
+            }
             val text = TextView(app).apply {
-                setTextColor(0xFFFFFFFF.toInt())
+                setTextColor(0xFF332C2B.toInt())
                 textSize = 11f
                 gravity = Gravity.CENTER
+                visibility = View.GONE
             }
-            wm.addView(text, windowParams)
-            attachTouch(text, wm, windowParams, app)
-            view = text
+            val fill = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            root.addView(icon, fill)
+            root.addView(carrot, fill)
+            root.addView(text, fill)
+            iconView = icon
+            carrotView = carrot
+            textView = text
+            wm.addView(root, windowParams)
+            attachTouch(root, wm, windowParams, app)
+            view = root
             params = windowParams
             windowManager = wm
             appContext = app
             // 首帧直接落到目标形态与贴边位置，避免启动时先闪在屏幕中间
-            applyForm(text, windowParams, app)
+            applyForm(root, windowParams, app)
             windowParams.x = if (collapsed) {
                 collapsedRestingX(app, windowParams.width)
             } else {
                 expandedRestingX(app, windowParams.width)
             }
-            updateLayout(wm, text, windowParams)
+            updateLayout(wm, root, windowParams)
             persist(app)
             registerConfigListener(app)
-            if (!collapsed) scheduleAutoCollapse(text, wm, windowParams, app)
+            if (!collapsed) scheduleAutoCollapse(root, wm, windowParams, app)
             true
         } catch (_: Exception) {
             resetState()
@@ -177,28 +204,59 @@ object FloatingKeepAlive {
     /**
      * 只按 [collapsed] / [side] 刷新文字、背景、内边距与尺寸，不动纵向位置。
      */
-    private fun applyForm(target: TextView, layout: WindowManager.LayoutParams, app: Context) {
+    private fun applyForm(target: FrameLayout, layout: WindowManager.LayoutParams, app: Context) {
+        val icon = iconView
+        val carrot = carrotView
+        val text = textView
         if (collapsed) {
-            target.text = ""
+            // 收起态：只显示兔子图标，不设底色（矢量图自身就是图标）
+            text?.visibility = View.GONE
+            carrot?.visibility = View.GONE
+            icon?.visibility = View.VISIBLE
+            // 耳朵朝向屏幕内侧：贴左边顺时针转 90°，贴右边逆时针转 90°
+            icon?.rotation = if (side == SIDE_RIGHT) -90f else 90f
+            target.background = null
             target.setPadding(0, 0, 0, 0)
             layout.width = dp(app, COLLAPSED_WIDTH_DP)
             layout.height = dp(app, COLLAPSED_HEIGHT_DP)
         } else {
-            target.text = label
-            target.setPadding(dp(app, 10), dp(app, 6), dp(app, 10), dp(app, 6))
-            // 尺寸自己量：WRAP_CONTENT 要等下一帧布局才生效，而这里立刻要算贴边横坐标
-            target.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
-            layout.width = target.measuredWidth
-            layout.height = target.measuredHeight
+            icon?.visibility = View.GONE
+            carrot?.visibility = View.VISIBLE
+            text?.visibility = View.VISIBLE
+            text?.text = label
+            text?.textSize = 11f
+            target.background = null
+            // 尺寸：高度固定，宽度按胡萝卜比例推导
+            val heightPx = dp(app, EXPANDED_HEIGHT_DP)
+            val widthPx = (heightPx * CARROT_ASPECT).roundToInt()
+            layout.width = widthPx
+            layout.height = heightPx
+            // 橘色靠贴边一侧、绿叶朝内侧：原图绿叶在左、橘色在右
+            // 贴右边：原图即可（橘在右靠边）；贴左边：水平镜像（橘翻到左边靠边）
+            val mirrored = side != SIDE_RIGHT
+            carrot?.scaleX = if (mirrored) -1f else 1f
+            // 文字落在橙色主体中心：用 leftMargin 定位文字块，避免 padding 与 gravity 叠加造成偏移
+            text?.setPadding(0, 0, 0, 0)
+            text?.measure(unspecifiedMeasureSpec(), unspecifiedMeasureSpec())
+            val textWidth = text?.measuredWidth ?: 0
+            val centerRatio = if (mirrored) 1f - CARROT_TEXT_CENTER_RATIO else CARROT_TEXT_CENTER_RATIO
+            val leftMargin = (widthPx * centerRatio - textWidth / 2f).roundToInt()
+                .coerceIn(0, (widthPx - textWidth).coerceAtLeast(0))
+            (text?.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = FrameLayout.LayoutParams.WRAP_CONTENT
+                lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                lp.leftMargin = leftMargin
+                lp.gravity = Gravity.CENTER_VERTICAL
+                text?.layoutParams = lp
+            }
+            target.setPadding(0, 0, 0, 0)
         }
-        // 背景跟着形态与贴边侧一起变：半圆的圆角方向取决于收在哪一边
-        target.background = if (collapsed) collapsedBackground(app) else expandedBackground(app)
     }
 
     /** 把窗口夹在屏幕内并写入布局；纵向只保证可见，不强制居中。 */
     private fun settleLayout(
         wm: WindowManager,
-        target: TextView,
+        target: FrameLayout,
         layout: WindowManager.LayoutParams,
         app: Context,
     ) {
@@ -227,9 +285,9 @@ object FloatingKeepAlive {
         )
 
     /** 已显示时更新文字：展开态要重新量宽重排，收起态把新文字留着下次展开用。 */
-    private fun refreshLabel(target: TextView) {
+    private fun refreshLabel(target: FrameLayout) {
         if (collapsed) return
-        if (target.text.toString() == label) return
+        if (textView?.text?.toString() == label) return
         val wm = windowManager ?: return
         val current = params ?: return
         val app = target.context.applicationContext
@@ -245,7 +303,7 @@ object FloatingKeepAlive {
      * 拖动过程中（[animate] = false）不做动画，直接就地切换形态，避免动画和拖动抢位置。
      */
     private fun expand(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -284,7 +342,7 @@ object FloatingKeepAlive {
      * 位移与变形成两段，避免先原地缩成半圆再滑过去。
      */
     private fun collapse(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -320,7 +378,7 @@ object FloatingKeepAlive {
 
     /** 拖动松手：按窗口中心落在屏幕哪半边决定吸附方向，随后贴边收起。 */
     private fun collapseToNearestSide(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -332,7 +390,7 @@ object FloatingKeepAlive {
     }
 
     private fun scheduleAutoCollapse(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
@@ -350,7 +408,7 @@ object FloatingKeepAlive {
 
     /** 横向平移动画；[onEnd] 在第一段动作结束后执行，用来接第二段（贴边后变形）。 */
     private fun slideTo(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         toX: Int,
@@ -395,7 +453,7 @@ object FloatingKeepAlive {
         running.cancel()
     }
 
-    private fun updateLayout(wm: WindowManager, target: TextView, layout: WindowManager.LayoutParams) {
+    private fun updateLayout(wm: WindowManager, target: FrameLayout, layout: WindowManager.LayoutParams) {
         runCatching { wm.updateViewLayout(target, layout) }
     }
 
@@ -419,6 +477,9 @@ object FloatingKeepAlive {
         configCallbacks = null
         appContext = null
         view = null
+        iconView = null
+        carrotView = null
+        textView = null
         params = null
         windowManager = null
     }
@@ -457,28 +518,9 @@ object FloatingKeepAlive {
         persist(app)
     }
 
-    private fun collapsedBackground(app: Context): GradientDrawable {
-        val radius = dp(app, COLLAPSED_WIDTH_DP).toFloat()
-        // cornerRadii 顺序：左上、右上、右下、左下。只圆内侧那一对角，贴边的一侧保持直角
-        val radii = if (side == SIDE_RIGHT) {
-            floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
-        } else {
-            floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
-        }
-        return GradientDrawable().apply {
-            cornerRadii = radii
-            setColor(OVERLAY_COLOR)
-        }
-    }
-
-    private fun expandedBackground(app: Context): GradientDrawable = GradientDrawable().apply {
-        cornerRadius = dp(app, EXPANDED_CORNER_DP).toFloat()
-        setColor(OVERLAY_COLOR)
-    }
-
     /** 触摸：展开态点按进应用；半圆上按下即展开；拖动松手贴边收纳。 */
     private fun attachTouch(
-        target: TextView,
+        target: FrameLayout,
         wm: WindowManager,
         layout: WindowManager.LayoutParams,
         app: Context,
